@@ -106,7 +106,16 @@ export function evaluate(spent, planned, caps, weekly, warnings, sources = {}) {
         choices[model] = Math.max(0, Math.min((l.remaining * rate) / 100, limits.usd?.remaining ?? Infinity))
       }
     }
-    if (!Object.keys(choices).length) warnings.add('Missing weekly USD equivalent for ' + key)
+    if (!Object.keys(choices).length)
+      warnings.add(
+        'Missing weekly USD equivalent for ' +
+          key +
+          '. Supply --' +
+          key +
+          '-plan or --' +
+          key +
+          '-weekly-usd.',
+      )
     alternatives[key] = choices
   }
   if (warnings.size) {

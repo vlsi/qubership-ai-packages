@@ -8,8 +8,8 @@ API-equivalent cost and any gaps. Use `--offline` to skip network requests.
 
 For budgeted work, keep the same session throughout.
 
-1. Set the user's caps once with `start` (e.g. `--usd 30` or `--claude 1% --claude-plan claude-ultra`).
-   For percentages, use the user's plan or `--weekly MODEL=USD` for a full week. Ask only if both are missing.
+1. For a percentage without a provider, use `start P%` (e.g. `start 1%`) and report which providers it covers.
+   For provider or dollar caps, use the requested limits, e.g. `start --claude 1% --codex 2%` or `start --usd 30`.
 2. Before spending, check `budget --plan DIR` on a comparable round or repeat `--estimate MODEL=USD`.
    Include grading and retries when applicable. Model balances are alternatives. If the plan exceeds a cap
    or usage is incomplete, pause and report the gap. Suggest a smaller batch if it fits.

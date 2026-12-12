@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { join, basename } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { current, runs, transcripts } from './usage.mjs'
+import { current, detectPlan, runs, transcripts } from './usage.mjs'
 import { planRates } from './plans.mjs'
 import { catalog } from './prices.mjs'
 import { amount, estimates, evaluate, providerOf, summarize } from './budget.mjs'
@@ -12,7 +12,8 @@ import { ledger } from './ledger.mjs'
 import { execute } from './run.mjs'
 
 const help = `allowance status [--session provider:id | --runs DIR] [--usd N]
-allowance budget [--claude P%] [--codex P%] [--usd N] [--plan DIR] [--estimate MODEL=USD ...]
+allowance budget [P% | --claude P% --codex P%] [--usd N] [--plan DIR] [--estimate MODEL=USD ...]
+allowance start P% (each detected or calibrated provider)
 allowance start --claude P% | --codex P% | --usd N (combine limits as needed)
 allowance extend --claude P% | --codex P% | --usd N
 allowance run --estimate MODEL=USD -- python3 scripts/run_skill_case.py ...
@@ -27,6 +28,10 @@ const percentage = (n) => (n == null ? 'unknown' : n.toFixed(4) + '%')
 
 function display(result, json) {
   if (json) return console.log(JSON.stringify(result))
+  for (const provider of result.skipped_providers ?? [])
+    console.log(provider, 'excluded: no plan or calibration')
+  for (const [provider, id] of Object.entries(result.detected_plans ?? {}))
+    console.log(provider, 'detected plan:', id)
   for (const r of result.models)
     console.log(
       r.provider,
@@ -118,7 +123,8 @@ async function main() {
   const string = { type: 'string' },
     flag = { type: 'boolean' },
     list = { ...string, multiple: true }
-  const { values: a } = parseArgs({
+  const { values: a, positionals } = parseArgs({
+    allowPositionals: true,
     args: rest,
     options: {
       session: string,
@@ -139,6 +145,18 @@ async function main() {
       actual: string,
     },
   })
+  const shared = positionals[0]
+  if (positionals.length) {
+    if (
+      positionals.length !== 1 ||
+      !['start', 'budget'].includes(command) ||
+      a.claude != null ||
+      a.codex != null ||
+      !shared.endsWith('%')
+    )
+      throw Error('Use one percentage with start or budget, or specify provider limits separately')
+    a.claude = a.codex = shared
+  }
   const selected = {}
   for (const provider of ['claude', 'codex'])
     if (a[provider + '-plan'] != null) selected[provider] = a[provider + '-plan']
@@ -200,11 +218,12 @@ async function main() {
     throw Error('Active budget uses pinned rates and caps. Use extend to increase limits.')
   }
   const warnings = new Set()
+  const plans = new Map()
   const rows = a.runs
     ? runs(a.runs, warnings)
     : !scope || scope.startsWith('task:')
       ? []
-      : transcripts(scope, warnings)
+      : transcripts(scope, warnings, plans)
   if (!rows.length && (a.runs || (!active && command !== 'start' && !standalone)))
     throw Error('No usage recorded')
   const plan = estimates(a.estimate)
@@ -212,6 +231,22 @@ async function main() {
     const past = runs(a.plan, warnings)
     if (!past.length) throw Error('No run metrics in ' + a.plan)
     plan.push(...past)
+  }
+  const manual = active ? {} : calibration(a)
+  const detected = active?.detected ?? {}
+  const skipped = active?.skipped ?? []
+  if (!active) {
+    for (const provider of ['claude', 'codex']) {
+      if (!caps[provider] || selected[provider] != null || manual[provider]) continue
+      const id = detectPlan(provider, scope, plans)
+      if (id) detected[provider] = selected[provider] = id
+      else if (shared && !Object.keys(manual).some((model) => providerOf(model) === provider)) {
+        delete caps[provider]
+        skipped.push(provider)
+      }
+    }
+    if (skipped.length === 2)
+      throw Error('No subscription detected. Supply --claude-plan, --codex-plan or a weekly USD calibration.')
   }
   const rates =
     active?.rates ??
@@ -224,9 +259,9 @@ async function main() {
       : {})
   const { weekly, sources } =
     active ??
-    (usePlans
-      ? await planRates(folder, a.offline || process.env.ALLOWANCE_OFFLINE === '1', selected, calibration(a))
-      : { weekly: calibration(a), sources: {} })
+    (Object.keys(selected).length
+      ? await planRates(folder, a.offline || process.env.ALLOWANCE_OFFLINE === '1', selected, manual)
+      : { weekly: manual, sources: {} })
   const pending = randomUUID()
   const processTask = (task) => {
     if (active?.id !== task?.id) throw Error('Budget changed. Retry.')
@@ -236,6 +271,8 @@ async function main() {
         caps,
         weekly,
         sources,
+        detected,
+        skipped,
         rates,
         baseline,
         receipts: [],
@@ -260,6 +297,8 @@ async function main() {
     const spent = summarize(rows.concat(task?.receipts ?? [], reserved), rates, warnings, task?.baseline)
     const planned = summarize(plan, rates, warnings)
     const result = evaluate(spent, planned, task?.caps ?? caps, weekly, warnings, sources)
+    result.detected_plans = detected
+    result.skipped_providers = skipped
     result.priors = sources
     result.pending = [...reserved]
     if (task) result.started = task.started

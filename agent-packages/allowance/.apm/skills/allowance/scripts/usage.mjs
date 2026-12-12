@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 export function current(env = process.env) {
   for (const [key, provider] of [
@@ -68,7 +68,8 @@ export function usage(model, u, provider = 'codex') {
   return { provider, model, parts }
 }
 
-function codex(path, seen) {
+function codex(path, seen, plans, key) {
+  plans.set(key, undefined)
   const modern = [],
     legacy = []
   let previous = [0, 0, 0, 0, 0],
@@ -80,6 +81,14 @@ function codex(path, seen) {
     ordinal++
     if (type === 'session_meta') start = p.subagent_history_start_ordinal ?? 0
     if (type === 'turn_context') model = p.model ?? 'unknown'
+    if (
+      ordinal >= start &&
+      type === 'event_msg' &&
+      p.type === 'token_count' &&
+      p.rate_limits?.plan_type != null
+    )
+      plans.set(key, p.rate_limits.plan_type)
+    if (!seen) continue
     if (type === 'token_usage_record' && ordinal >= start) {
       hasRecords = true
       if (p.response_id && seen.has(p.response_id)) continue
@@ -98,24 +107,79 @@ function codex(path, seen) {
   return legacy
 }
 
-export function transcripts(scope, warnings) {
+function* rollouts() {
+  const home = process.env.CODEX_HOME || join(homedir(), '.codex')
+  for (const dir of ['sessions', 'archived_sessions']) {
+    for (const file of files(join(home, dir))) {
+      const id = /^rollout-.*-([a-f0-9-]{36})\.jsonl$/i.exec(basename(file))?.[1]
+      if (id) yield [id, file]
+    }
+  }
+}
+
+function claudePlan() {
+  const path = process.env.CLAUDE_CONFIG_DIR
+    ? join(process.env.CLAUDE_CONFIG_DIR, '.claude.json')
+    : join(homedir(), '.claude.json')
+  const name = JSON.parse(readFileSync(path, 'utf8')).oauthAccount?.planDisplayName
+  if (typeof name !== 'string') return
+  return new Map([
+    ['pro', 'claude-pro'],
+    ['ultra', 'claude-ultra'],
+    ['max 5x', 'claude-max-5x'],
+  ]).get(
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/^claude /, ''),
+  )
+}
+
+function codexPlan(scope, plans) {
+  if (!scope || scope.startsWith('task:')) {
+    const { T3CODE_THREAD_ID, CODEX_THREAD_ID, CODEX_SESSION_ID } = process.env
+    const ids = T3CODE_THREAD_ID
+      ? tree(T3CODE_THREAD_ID)
+          .filter((s) => s.driver === 'codex')
+          .map((s) => s.key)
+      : [CODEX_THREAD_ID || CODEX_SESSION_ID].filter(Boolean)
+    if (!ids.length) return
+    for (const id of ids) plans.set(id, undefined)
+    for (const [key, path] of rollouts()) {
+      if (plans.has(key)) codex(path, null, plans, key)
+    }
+  }
+  const labels = new Set(plans.values())
+  if (labels.size !== 1) return
+  const label = labels.values().next().value
+  return new Map([
+    ['plus', 'chatgpt-plus'],
+    ['prolite', 'chatgpt-pro-10x'],
+    ['pro', 'chatgpt-pro-20x'],
+    ['promax', 'chatgpt-pro-500'],
+  ]).get(label)
+}
+
+export function detectPlan(provider, scope, plans) {
+  try {
+    return provider === 'claude' ? claudePlan() : codexPlan(scope, plans)
+  } catch {
+    return undefined
+  }
+}
+
+export function transcripts(scope, warnings, plans = new Map()) {
   const match = /^(t3|codex|claude):(.+)$/.exec(scope)
   if (!match) throw Error('Expected t3:ID, codex:ID or claude:ID')
   const [, driver, key] = match
   const sessions = driver === 't3' ? tree(key) : [{ driver, key }]
-  const home = process.env.CODEX_HOME || join(homedir(), '.codex')
   const projects = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects')
   const paths = new Map(),
     seen = new Set(),
     messages = new Map(),
     rows = []
   if (sessions.some((s) => s.driver === 'codex')) {
-    for (const dir of ['sessions', 'archived_sessions']) {
-      for (const file of files(join(home, dir))) {
-        const id = /\/rollout-.*-([a-f0-9-]{36})\.jsonl$/i.exec(file)?.[1]
-        if (id) paths.set(id, file)
-      }
-    }
+    for (const [id, path] of rollouts()) paths.set(id, path)
   }
   for (const s of sessions) {
     if (!s.key || !/^[\w-]+$/.test(s.key)) {
@@ -123,7 +187,7 @@ export function transcripts(scope, warnings) {
       continue
     }
     if (s.driver === 'codex' && paths.has(s.key)) {
-      for (const row of codex(paths.get(s.key), seen)) rows.push(row)
+      for (const row of codex(paths.get(s.key), seen, plans, s.key)) rows.push(row)
       continue
     }
     if (['claude', 'claudeAgent'].includes(s.driver) && existsSync(projects)) {
@@ -132,7 +196,7 @@ export function transcripts(scope, warnings) {
         .filter((p) => existsSync(p))
       for (const path of parents) {
         const children = [...files(join(path.slice(0, -6), 'subagents'))].filter((p) =>
-          /\/agent-.*\.jsonl$/.test(p),
+          /^agent-.*\.jsonl$/.test(basename(p)),
         )
         for (const file of [path, ...children]) {
           for (const { type, message: m } of records(file)) {
@@ -153,7 +217,7 @@ export function transcripts(scope, warnings) {
 export function runs(dir, warnings) {
   const rows = []
   for (const file of files(dir)) {
-    if (!/[/.]run\.txt$/.test(file)) continue
+    if (!/(^|\.)run\.txt$/.test(basename(file))) continue
     const text = readFileSync(file, 'utf8')
     const fields = Object.fromEntries(
       text.split(/\r?\n/).flatMap((line) => {

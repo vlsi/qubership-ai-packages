@@ -216,6 +216,20 @@ test('T3 counts each native thread once, including grandchildren and excluding i
   )
   assert.equal(r.weekly_percent.claude, 0.00014)
   assert.equal(r.remaining_usd, 0.9989)
+  rollout(home, key, 'prolite')
+  const preview = invoke(0, 'budget', '1%')
+  assert.deepEqual(preview.detected_plans, { codex: 'chatgpt-pro-10x' })
+  assert.equal(preview.known_usd, 0)
+  const other = '44444444-4444-4444-4444-444444444444'
+  const updated = new DatabaseSync(join(folder, 'statev2.sqlite'))
+  updated
+    .prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES(?,?,?)')
+    .run('nested', 'codex', JSON.stringify({ nativeThreadRef: { nativeId: other } }))
+  updated.close()
+  rollout(home, other, 'plus')
+  env.CODEX_THREAD_ID = key
+  invoke(2, 'budget', '1%')
+  invoke(2, 'start', '1%')
   writeFileSync(
     path,
     [{ type: 'turn_context', payload: { model: 'gpt-6.3-astra' } }, counter, counter]
@@ -470,4 +484,91 @@ test('a refreshed shared-limit ratio stays cached offline and the active task pi
   const offline = invoke(0, 'budget', '--claude', '1%', '--claude-plan', 'claude-ultra')
   assert.equal(offline.priors['claude-fable-5-2'].usd, 1153.85)
   assert.deepEqual(invoke(0, 'status', ...task).alternatives, before.alternatives)
+})
+
+function rollout(home, id, ...labels) {
+  const dir = join(home, '.codex', 'sessions')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(
+    join(dir, 'rollout-test-' + id + '.jsonl'),
+    labels
+      .map((plan_type) =>
+        JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: { plan_type } } }),
+      )
+      .join('\n'),
+  )
+}
+
+test('one percentage gives each detected subscription its own pinned cap', (t) => {
+  const { home, env, invoke } = fixture(t)
+  env.CODEX_THREAD_ID = '11111111-1111-1111-1111-111111111111'
+  rollout(home, env.CODEX_THREAD_ID, 'plus', 'prolite', null)
+  writeFileSync(join(home, '.claude.json'), JSON.stringify({ oauthAccount: { planDisplayName: 'Ultra' } }))
+  const r = invoke(0, 'start', '1%')
+  assert.deepEqual(r.detected_plans, { claude: 'claude-ultra', codex: 'chatgpt-pro-10x' })
+  assert.equal(r.limits.claude.cap, 1)
+  assert.equal(r.limits.codex.cap, 1)
+  assert.deepEqual(r.skipped_providers, [])
+  rollout(home, env.CODEX_THREAD_ID, 'pro')
+  writeFileSync(join(home, '.claude.json'), '{}')
+  const status = invoke(0, 'status')
+  assert.deepEqual(status.detected_plans, r.detected_plans)
+  assert.deepEqual(status.alternatives, r.alternatives)
+})
+
+test('shorthand reports exclusions and refuses to guess from unrelated sessions', (t) => {
+  const { home, env, invoke } = fixture(t)
+  rollout(home, '22222222-2222-2222-2222-222222222222', 'pro')
+  invoke(2, 'start', '1%', ...task)
+  env.CLAUDE_CONFIG_DIR = join(home, 'custom')
+  mkdirSync(env.CLAUDE_CONFIG_DIR)
+  writeFileSync(
+    join(env.CLAUDE_CONFIG_DIR, '.claude.json'),
+    JSON.stringify({ oauthAccount: { planDisplayName: 'Claude Pro' } }),
+  )
+  const r = invoke(0, 'budget', '0.5%')
+  assert.deepEqual(r.detected_plans, { claude: 'claude-pro' })
+  assert.deepEqual(r.skipped_providers, ['codex'])
+  assert.equal(r.limits.claude.cap, 0.5)
+  assert.equal(invoke(1, 'budget', '1%', '--estimate', 'gpt-6-luna=1').fits, null)
+  assert.equal(invoke(1, 'start', ...task, '--codex', '1%').fits, null)
+  invoke(0, 'start', ...task, '1%')
+  invoke(2, 'budget', '1%', '--claude', '2%')
+  invoke(2, 'budget', '1%', '2%')
+  invoke(2, 'budget', '1')
+})
+
+test('explicit plans and manual values take precedence over detected plans', (t) => {
+  const { home, invoke } = fixture(t)
+  writeFileSync(join(home, '.claude.json'), JSON.stringify({ oauthAccount: { planDisplayName: 'Ultra' } }))
+  const r = invoke(
+    0,
+    'budget',
+    '1%',
+    '--claude-plan',
+    'claude-pro',
+    '--codex-weekly-usd',
+    '500',
+    '--weekly',
+    'claude-sonnet-5-5=1000',
+  )
+  assert.deepEqual(r.detected_plans, {})
+  assert.equal(r.alternatives.codex.codex, 5)
+  assert.equal(r.alternatives.claude['claude-sonnet-5-5'], 10)
+  assert.equal(Object.values(r.priors)[0].plan, 'claude-pro')
+  assert.deepEqual(invoke(0, 'budget', '--usd', '5').detected_plans, {})
+  assert.deepEqual(invoke(0, 'budget', '1%', '--claude-weekly-usd', '250').alternatives.claude, {
+    claude: 2.5,
+  })
+})
+
+test('unknown current plans require calibration even if an older label is known', (t) => {
+  const { home, env, invoke } = fixture(t)
+  env.CODEX_THREAD_ID = '33333333-3333-3333-3333-333333333333'
+  rollout(home, env.CODEX_THREAD_ID, 'pro', 'unknown')
+  writeFileSync(join(home, '.claude.json'), '{')
+  invoke(2, 'budget', '1%')
+  const r = invoke(1, 'budget', '--codex', '1%')
+  assert.equal(r.fits, null)
+  assert.match(r.warnings[0], /--codex-plan/)
 })

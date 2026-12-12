@@ -32,11 +32,25 @@ The default directory is `~/.local/state/allowance`. Model entries take preceden
 ## Estimate a weekly allowance from a subscription
 
 ```sh
-allowance budget --claude 1% --claude-plan claude-ultra --estimate sonnet=10
-allowance budget --codex 1% --codex-plan chatgpt-pro-10x --estimate gpt-6.2-sol=5
+allowance start 1%
+allowance budget --estimate sonnet=10
+allowance status
+allowance stop
 ```
 
-Choose a plan explicitly on `start` or for a standalone estimate. Claude plans are `claude-pro`,
+`start 1%` sets a separate 1% cap for each detected or manually calibrated provider. A standalone
+`budget 1% --estimate sonnet=10` uses the same rule. The report lists detected plans and excluded providers
+(`detected_plans` and `skipped_providers` in JSON). If neither provider qualifies, the command fails.
+Use `start --claude 1% --codex 2%` to require both or `start --claude 1%` to budget only Claude.
+
+In Windows batch files (`.bat` or `.cmd`), write `1%%` for a literal `1%`. Bash, Zsh and PowerShell accept `1%`.
+
+Claude detection reads `oauthAccount.planDisplayName` from `~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json`.
+Codex uses the latest populated `rate_limits.plan_type` in the selected or current Codex session.
+In a T3 thread, its Codex sessions must agree. Without a Codex session, such as in a standalone Claude
+session, supply a Codex plan or calibration to include it. The CLI never guesses from unrelated rollouts.
+
+Override detection with `--claude-plan` or `--codex-plan`. Claude plans are `claude-pro`,
 `claude-max-5x`, and `claude-ultra`. Codex plans are `chatgpt-plus`, `chatgpt-pro-10x`, `chatgpt-pro-20x`,
 and `chatgpt-pro-500`. Use your own calibration when available. A manual provider value replaces the
 provider's presets. A model value overrides its exact ID. Claude family aliases can use a matching preset.
@@ -50,7 +64,7 @@ It cannot predict account-specific promotions, resets, or a model's own sublimit
 stop before the shared weekly quota runs out. The JSON report includes measurement dates and confidence.
 Models without a matching observation, including Terra in this snapshot, need manual calibration.
 
-Selecting a plan enables a daily refresh of the public snapshot. The CLI stores only derived rates, falls
+Using a detected or explicit plan enables a daily refresh of the public snapshot. The CLI stores only derived rates, falls
 back to local estimates on failure, and honors `--offline`. Active tasks keep their initial calibration.
 
 ## Track work
