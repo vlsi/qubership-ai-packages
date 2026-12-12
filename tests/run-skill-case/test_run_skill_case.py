@@ -1338,6 +1338,29 @@ class RunSkillCaseTest(unittest.TestCase):
         self.assertIn("is not empty", result.stderr)
         self.assertEqual(["left-over"], os.listdir(out))
 
+    def test_allowance_receipt_keeps_unrounded_cost_and_stays_out_of_the_evaluated_session(self):
+        receipt = self.tmp / "receipt.json"
+        result = self.run_with_session(SESSION, environ={"ALLOWANCE_RECEIPT": str(receipt)},
+                                       during='if [ -n "$ALLOWANCE_RECEIPT" ]; then exit 42; fi')
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({"provider": "claude", "model": "opus", "usd": 0.123456}, json.loads(receipt.read_text()))
+
+    def test_allowance_rejects_a_different_model_before_starting_claude(self):
+        result = self.run_with_session(SESSION, environ={"ALLOWANCE_RECEIPT": str(self.tmp / "receipt.json"),
+                                                        "ALLOWANCE_MODEL": "sonnet"})
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("allowance reserved sonnet but the case requests opus", result.stderr)
+        self.assertFalse((self.tmp / "captured/argv").exists())
+
+    def test_receipt_failure_preserves_the_published_answer(self):
+        result = self.run_with_session(SESSION, environ={"ALLOWANCE_RECEIPT": str(self.tmp)})
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("could not record allowance usage", result.stderr)
+        self.assertEqual("drafted text\n", (self.case / "opus-medium/result.md").read_text())
+
     def test_a_run_writes_the_result_its_cost_and_the_skill_tree(self):
         result = self.run_with_session(SESSION)
 
@@ -2676,6 +2699,17 @@ class RunSkillCaseTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("new\n", (self.case / "results/result-sol-high/new.txt").read_text())
         self.assertFalse(marker.exists(), "the runner's ls-files ran core.fsmonitor from the session's .git/config")
+
+    def test_allowance_receives_codex_tokens_before_cost_rounding(self):
+        receipt = self.tmp / "receipt.json"
+        with mock.patch.dict(os.environ, {"ALLOWANCE_RECEIPT": str(receipt)}):
+            result = self.run_with_codex(during='if [ -n "$ALLOWANCE_RECEIPT" ]; then exit 42; fi')
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({"provider": "codex", "model": "gpt-6.2-sol", "main_only": False,
+                          "turns": [{"input_tokens": 1000, "cached_input_tokens": 800, "cache_write_input_tokens": 0,
+                                     "output_tokens": 50, "reasoning_output_tokens": 20}]},
+                         json.loads(receipt.read_text()))
 
     def test_a_codex_run_writes_the_answer_its_metrics_and_the_skill_tree(self):
         result = self.run_with_codex()

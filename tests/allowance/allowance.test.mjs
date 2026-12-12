@@ -1,0 +1,473 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { DatabaseSync } from 'node:sqlite'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { catalog, price } from '../../agent-packages/allowance/.apm/skills/allowance/scripts/prices.mjs'
+import { current } from '../../agent-packages/allowance/.apm/skills/allowance/scripts/usage.mjs'
+
+const cli = new URL(
+  '../../agent-packages/allowance/.apm/skills/allowance/scripts/allowance.mjs',
+  import.meta.url,
+)
+const task = ['--session', 'task:demo']
+const calibration = [
+  '--claude',
+  '1%',
+  '--weekly',
+  'sonnet=4000',
+  '--weekly',
+  'opus=2000',
+  '--weekly',
+  'fable=1000',
+]
+
+function fixture(t) {
+  const home = mkdtempSync(join(tmpdir(), 'allowance-test-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const env = { HOME: home, ALLOWANCE_HOME: home, ALLOWANCE_OFFLINE: '1', PATH: process.env.PATH }
+  function invoke(exit, ...args) {
+    const r = spawnSync(process.execPath, [cli.pathname, args[0], '--json', ...args.slice(1)], {
+      env,
+      encoding: 'utf8',
+    })
+    assert.equal(r.status, exit, r.stderr + r.stdout)
+    return r.stdout && JSON.parse(r.stdout)
+  }
+  return { home, env, invoke }
+}
+
+test('selects the app thread before a native session and prefers the current Codex thread', () => {
+  assert.equal(current({ T3CODE_THREAD_ID: 'app', CLAUDE_CODE_SESSION_ID: 'session' }), 't3:app')
+  assert.equal(current({ CODEX_SESSION_ID: 'root', CODEX_THREAD_ID: 'child' }), 'codex:child')
+  assert.equal(current({ CODEX_SESSION_ID: 'root' }), 'codex:root')
+  assert.equal(current({ CLAUDE_CODE_SESSION_ID: 's' }), 'claude:s')
+})
+
+test('checks the sum of fractions against one shared limit', (t) => {
+  const { invoke } = fixture(t)
+  const exact = invoke(0, 'budget', ...calibration, '--estimate', 'sonnet=20', '--estimate', 'opus=10')
+  assert.deepEqual(exact.alternatives.claude, { sonnet: 40, opus: 20, fable: 10 })
+  assert.equal(exact.limits.claude.after, 0)
+  assert.equal(exact.full_repeats, 1)
+  const over = invoke(3, 'budget', ...calibration, '--estimate', 'sonnet=5000')
+  assert.equal(over.limits.claude.after, -124)
+  assert.equal(over.fits, false)
+  assert.equal(over.full_repeats, 0)
+  assert.equal(invoke(1, 'budget', ...calibration, '--estimate', 'haiku=2').fits, null)
+})
+
+test('checks the global cap independently of provider limits', (t) => {
+  const { invoke } = fixture(t)
+  const r = invoke(
+    3,
+    'budget',
+    ...calibration,
+    '--usd',
+    '12',
+    '--codex',
+    '1%',
+    '--codex-weekly-usd',
+    '1000',
+    '--estimate',
+    'sonnet=10',
+    '--estimate',
+    'gpt-6-luna=3',
+  )
+  assert.equal(r.limits.usd.after, -1)
+  assert.equal(r.alternatives.claude.sonnet, 12)
+  assert.equal(r.limits.codex.after, 0.7)
+})
+
+test('historical round uses recorded dollars and recovers unpriced Codex usage from token counts', (t) => {
+  const { home, invoke } = fixture(t)
+  writeFileSync(join(home, 'test.run.txt'), 'model: opus\ncost_usd: 1.20\ntokens: 20\n')
+  writeFileSync(
+    join(home, 'run.txt'),
+    'harness: codex\nmodel: gpt-6.3-astra\ncost_usd: n/a\ninput_tokens: 1000000\ncached_input_tokens: 0\noutput_tokens: 0\n',
+  )
+  assert.equal(invoke(3, 'budget', '--usd', '9', '--plan', home).plan.known_usd, 9.2)
+  writeFileSync(join(home, 'b.run.txt'), 'usage_scope: main session\ncost_usd: n/a\n')
+  const r = invoke(1, 'status', '--runs', home, '--usd', '12')
+  assert.equal(r.warnings.length, 2)
+  assert.equal(r.remaining_usd, null)
+})
+
+test('reserves before launch and replaces the reservation with the receipt', (t) => {
+  const { home, invoke } = fixture(t)
+  const script = join(home, 'run_skill_case.py')
+  writeFileSync(
+    script,
+    `import os, json, subprocess
+p=subprocess.run([${JSON.stringify(process.execPath)},${JSON.stringify(cli.pathname)},'budget','--session','task:demo','--estimate','opus=5.01'],capture_output=True)
+assert p.returncode == 3, p
+with open(os.environ['ALLOWANCE_RECEIPT'],'x') as out:
+    json.dump(dict(provider='claude',model='opus',usd=9),out)
+`,
+  )
+  invoke(0, 'start', ...task, ...calibration)
+  invoke(2, 'start', ...task, ...calibration)
+  invoke(3, 'run', ...task, '--estimate', 'opus=21', '--', 'python3', script)
+  invoke(0, 'run', ...task, '--estimate', 'opus=15', '--', 'python3', script)
+  const r = invoke(0, 'extend', ...task, '--claude', '1%')
+  assert.equal(r.alternatives.claude.opus, 31)
+  assert.deepEqual(r.pending, [])
+  invoke(0, 'stop', ...task)
+  assert.equal(invoke(0, 'history', ...task)[0].known_usd, 9)
+  invoke(2, 'budget', ...task)
+})
+
+test('keeps unverified work reserved until settled', (t) => {
+  const { home, invoke } = fixture(t)
+  invoke(0, 'start', ...task, '--usd', '20')
+  const file = join(home, 'run_skill_case.py')
+  writeFileSync(file, 'raise SystemExit(1)')
+  invoke(2, 'run', ...task, '--estimate', 'opus=15', '--', 'python3', file)
+  const pending = invoke(0, 'status', ...task)
+  assert.equal(pending.remaining_usd, 5)
+  invoke(2, 'stop', ...task)
+  const settled = invoke(0, 'settle', ...task, '--attempt', pending.pending[0].id, '--actual', 'opus=0')
+  assert.equal(settled.remaining_usd, 20)
+})
+
+test('charges only new messages after start in the current session', (t) => {
+  const { home, env, invoke } = fixture(t)
+  env.CLAUDE_CODE_SESSION_ID = 'abc'
+  const base = join(home, '.claude/projects/foo')
+  mkdirSync(base, { recursive: true })
+  const message = (id) =>
+    JSON.stringify({
+      type: 'assistant',
+      message: { id, model: 'claude-sonnet-5-5', usage: { input_tokens: 50000, output_tokens: 0 } },
+    })
+  writeFileSync(join(base, 'abc.jsonl'), message('before'))
+  invoke(0, 'start', '--usd', '1')
+  writeFileSync(join(base, 'abc.jsonl'), [message('before'), message('after'), message('after')].join('\n'))
+  assert.equal(invoke(0, 'status').remaining_usd, 0.9)
+})
+
+test('T3 counts each native thread once, including grandchildren and excluding inherited usage', (t) => {
+  const { home, env, invoke } = fixture(t)
+  env.T3CODE_THREAD_ID = 'root'
+  const key = '12345678-0000-0000-0000-123456789abc'
+  const folder = join(home, '.t3/userdata')
+  mkdirSync(folder, { recursive: true })
+  const db = new DatabaseSync(join(folder, 'statev2.sqlite'))
+  db.exec(`CREATE TABLE orchestration_v2_projection_subagents(thread_id,child_thread_id);
+    INSERT INTO orchestration_v2_projection_subagents VALUES ('root','child'),('child','nested'),('root','child');
+    CREATE TABLE orchestration_v2_projection_provider_threads(thread_id,driver,payload_json);`)
+  for (const [thread, driver, nativeId] of [
+    ['root', 'codex', key],
+    ['child', 'claudeAgent', 'abc'],
+    ['nested', 'codex', key],
+  ]) {
+    db.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES(?,?,?)').run(
+      thread,
+      driver,
+      JSON.stringify({ nativeThreadRef: { nativeId } }),
+    )
+  }
+  db.close()
+  const base = join(home, '.claude/projects/foo')
+  mkdirSync(join(base, 'abc/subagents'), { recursive: true })
+  const message = (id) =>
+    JSON.stringify({
+      type: 'assistant',
+      message: {
+        id,
+        model: 'claude-opus-5-5',
+        usage: {
+          input_tokens: 10,
+          output_tokens: 1,
+          cache_creation_input_tokens: 10,
+          cache_creation: { ephemeral_1h_input_tokens: 10 },
+        },
+      },
+    })
+  writeFileSync(join(base, 'abc.jsonl'), message('a'))
+  writeFileSync(join(base, 'abc/subagents/agent-x.jsonl'), message('b'))
+  const dir = join(home, '.codex/sessions')
+  mkdirSync(dir, { recursive: true })
+  const path = join(dir, 'rollout-test-' + key + '.jsonl')
+  const record = {
+    type: 'token_usage_record',
+    payload: {
+      model: 'gpt-6.3-astra',
+      response_id: 'r',
+      usage: { input_tokens: 100, cached_input_tokens: 50, output_tokens: 10 },
+    },
+  }
+  const counter = {
+    type: 'event_msg',
+    payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 100, output_tokens: 20 } } },
+  }
+  writeFileSync(
+    path,
+    [{ type: 'session_meta', payload: { subagent_history_start_ordinal: 2 } }, counter, record, record]
+      .map((x) => JSON.stringify(x))
+      .join('\n'),
+  )
+  const r = invoke(0, 'status', '--usd', '1', '--claude-weekly-usd', '200')
+  assert.deepEqual(
+    r.models.map((m) => m.tokens),
+    [42, 110],
+  )
+  assert.equal(r.weekly_percent.claude, 0.00014)
+  assert.equal(r.remaining_usd, 0.9989)
+  writeFileSync(
+    path,
+    [{ type: 'turn_context', payload: { model: 'gpt-6.3-astra' } }, counter, counter]
+      .map((x) => JSON.stringify(x))
+      .join('\n') + '\n{"type":',
+  )
+  assert.equal(invoke(0, 'status', '--session', 'codex:' + key).models[0].tokens, 120)
+})
+
+test('refreshes stale prices, suppresses fresh lookups and preserves the last good catalog', async (t) => {
+  const { home } = fixture(t)
+  const data = { cost: { input: 6, output: 20, cache_read: 1, cache_write: 7 } }
+  const request = async () => ({
+    ok: true,
+    json: async () => ({
+      anthropic: { models: { 'claude-sonnet-5-5': data } },
+      openai: { models: { 'gpt-6.3-astra': data } },
+    }),
+  })
+  const model = 'claude-sonnet-5-5'
+  const fresh = await catalog(home, false, [model], request)
+  assert.equal(price(fresh, model, [1000000, 0, 0, 0, 0]), 6)
+  let calls = 0
+  const bad = async () => {
+    calls++
+    return { ok: true, json: async () => ({}) }
+  }
+  await catalog(home, false, [model], bad)
+  assert.equal(calls, 0)
+  const path = join(home, 'prices.json')
+  const expired = { ...JSON.parse(readFileSync(path)), time: 1 }
+  writeFileSync(path, JSON.stringify(expired))
+  await catalog(home, true, [model], bad)
+  assert.equal(calls, 0)
+  const fallback = await catalog(home, false, [model], bad)
+  assert.equal(calls, 1)
+  assert.deepEqual(fallback, fresh)
+  assert.deepEqual(JSON.parse(readFileSync(path)), expired)
+})
+
+test('a dollar-only plan does not require calibration of unrelated models', (t) => {
+  const { invoke } = fixture(t)
+  const r = invoke(0, 'budget', '--usd', '20', '--weekly', 'opus=2000', '--estimate', 'sonnet=1')
+  assert.equal(r.fits, true)
+  assert.equal(r.limits.usd.after, 19)
+})
+
+test('unpriced Codex receipts keep a reservation that can be settled manually', (t) => {
+  const { home, invoke } = fixture(t)
+  const script = join(home, 'run_skill_case.py')
+  writeFileSync(
+    script,
+    `import json, os
+with open(os.environ['ALLOWANCE_RECEIPT'],'x') as f:
+    json.dump(dict(provider='codex',model='gpt-unknown',turns=[dict(input_tokens=10,output_tokens=5)]),f)
+`,
+  )
+  invoke(0, 'start', ...task, '--usd', '10')
+  invoke(2, 'run', ...task, '--estimate', 'gpt-unknown=4', '--', 'python3', script)
+  const r = invoke(0, 'status', ...task)
+  assert.equal(r.remaining_usd, 6)
+  invoke(0, 'settle', ...task, '--attempt', r.pending[0].id, '--actual', 'gpt-unknown=2')
+  assert.equal(invoke(0, 'stop', ...task).known_usd, 2)
+})
+
+test('a legacy Claude breakdown supplies model and tokens without charging the total twice', (t) => {
+  const { home, invoke } = fixture(t)
+  writeFileSync(
+    join(home, 'run.txt'),
+    'cost_usd: 2.00\nclaude-opus-5-5: cost_usd 2.00, input 2, output 8, cache_read 20, cache_write 5\n',
+  )
+  const result = invoke(0, 'budget', '--claude', '1%', '--weekly', 'claude-opus-5-5=200', '--plan', home)
+  assert.equal(result.limits.claude.after, 0)
+  assert.equal(result.plan.models[0].tokens, 35)
+  assert.equal(result.plan.models[0].attempts, 1)
+})
+
+test('a direct Claude command preserves output and exit status and charges reported dollars', (t) => {
+  const { home, env, invoke } = fixture(t)
+  const command = join(home, 'claude')
+  writeFileSync(
+    command,
+    `#!/bin/sh
+echo '{"total_cost_usd":1.25}'
+exit 3
+`,
+    { mode: 0o700 },
+  )
+  invoke(0, 'start', ...task, '--usd', '8')
+  const r = spawnSync(
+    process.execPath,
+    [
+      cli.pathname,
+      'run',
+      ...task,
+      '--estimate',
+      'opus=2',
+      '--',
+      command,
+      '-p',
+      '--model',
+      'opus',
+      '--output-format',
+      'json',
+    ],
+    { env, encoding: 'utf8' },
+  )
+  assert.equal(r.status, 3, r.stderr)
+  assert.equal(r.stdout, '{"total_cost_usd":1.25}\n')
+  assert.equal(invoke(0, 'status', ...task).remaining_usd, 6.75)
+})
+
+test('a direct Codex run charges actual tokens and keeps a rerouted attempt pending', (t) => {
+  const { home, env, invoke } = fixture(t)
+  const command = join(home, 'codex')
+  writeFileSync(
+    command,
+    `#!/bin/sh
+if [ "$5" = "reroute" ]; then
+ echo '{"type":"item.completed","item":{"type":"error","message":"model rerouted: another model"}}'
+fi
+echo '{"type":"turn.completed","usage":{"input_tokens":100000,"cached_input_tokens":0,"output_tokens":5000}}'
+`,
+    { mode: 0o700 },
+  )
+  invoke(0, 'start', ...task, '--usd', '8')
+  const run = (kind) =>
+    spawnSync(
+      process.execPath,
+      [
+        cli.pathname,
+        'run',
+        ...task,
+        '--estimate',
+        'gpt-6.3-astra=2',
+        '--',
+        command,
+        'exec',
+        '--model',
+        'gpt-6.3-astra',
+        '--json',
+        kind,
+      ],
+      { env, encoding: 'utf8' },
+    )
+  const first = run('normal')
+  assert.equal(first.status, 0, first.stderr)
+  assert.equal(invoke(0, 'status', ...task).remaining_usd, 7)
+  const next = run('reroute')
+  assert.equal(next.status, 2, next.stderr)
+  assert.match(next.stderr, /changed the requested model/)
+  assert.equal(invoke(0, 'status', ...task).pending.length, 1)
+})
+
+test('a missing transcript can be archived with a warning', (t) => {
+  const { home, env, invoke } = fixture(t)
+  env.CLAUDE_CODE_SESSION_ID = 'test'
+  const folder = join(home, '.claude/projects/work')
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(join(folder, 'test.jsonl'), '')
+  invoke(0, 'start', '--usd', '10')
+  rmSync(join(folder, 'test.jsonl'))
+  const r = invoke(1, 'stop')
+  assert.equal(r.fits, null)
+  assert.equal(invoke(0, 'history')[0].warnings.length, 1)
+})
+
+test('Priors plans map aliases, flag provisional models and respect explicit rates', (t) => {
+  const { invoke } = fixture(t)
+  const r = invoke(
+    0,
+    'budget',
+    '--claude',
+    '1%',
+    '--claude-plan',
+    'claude-ultra',
+    '--codex',
+    '1%',
+    '--codex-plan',
+    'chatgpt-pro-10x',
+    '--estimate',
+    'sonnet=10',
+    '--weekly',
+    'claude-opus-5-5=2000',
+  )
+  assert.equal(r.alternatives.claude['claude-opus-5-5'], 20)
+  assert.equal(r.alternatives.claude['claude-sonnet-5-5'], 30.4948)
+  assert.equal(r.full_repeats, 3)
+  assert.equal(r.priors['gpt-6.3-astra'].confidence, 'preliminary')
+  assert.equal(r.priors['gpt-6.2-sol'].weeks, 4)
+  assert.equal(r.alternatives.codex['gpt-6.2-sol'], 4.856)
+  assert.equal(
+    invoke(1, 'budget', '--codex', '1%', '--codex-plan', 'chatgpt-plus', '--estimate', 'gpt-6.1-terra=5')
+      .fits,
+    null,
+  )
+})
+
+test('Priors refresh uses published mix and retains a complete offline snapshot on failure', async (t) => {
+  const { home } = fixture(t)
+  const { planRates, extract } =
+    await import('../../agent-packages/allowance/.apm/skills/allowance/scripts/plans.mjs')
+  const row = {
+    benchmarkId: 'subscription-token-price',
+    variantId: 'claude-sonnet-5.5@max',
+    details: {
+      mix: { cache: 0.5, input: 0.1, cacheWrite: 0.2, output: 0.2 },
+      listPrice: { input: 2, cached: 1, output: 4 },
+      plans: [{ plan: 'Claude Pro', feeUsd: 20, usdPerMtok: 0.1 }],
+    },
+  }
+  const fourWeeks = { ...row, variantId: 'claude-opus-5.5@max', note: 'Four weeks a month.' }
+  const snapshot = { date: '2026-12-12', observations: [row, fourWeeks] }
+  assert.equal(extract({ snapshot }).plans['claude-pro']['claude-opus-5-5'].usd, 100)
+  assert.equal(extract({ snapshot }).plans['claude-pro']['claude-sonnet-5-5'].usd, 92.31)
+  const selected = { claude: 'claude-pro' }
+  const before = await planRates(home, true, selected, {})
+  const partial = await planRates(home, false, selected, {}, async () => ({
+    ok: true,
+    json: async () => ({ snapshot }),
+  }))
+  assert.deepEqual(partial, before)
+})
+
+test('a refreshed shared-limit ratio stays cached offline and the active task pins its original rate', async (t) => {
+  const { home, invoke } = fixture(t)
+  const { planRates } = await import('../../agent-packages/allowance/.apm/skills/allowance/scripts/plans.mjs')
+  const bundled = JSON.parse(readFileSync(new URL('./plans.json', cli)))
+  const names = {
+    'claude-pro': 'Claude Pro',
+    'claude-max-5x': 'Claude Max 5x',
+    'claude-ultra': 'Claude Ultra',
+    'chatgpt-plus': 'ChatGPT Plus',
+    'chatgpt-pro-10x': 'ChatGPT Pro 10x',
+    'chatgpt-pro-20x': 'ChatGPT Pro 20x',
+    'chatgpt-pro-500': 'ChatGPT Pro 500',
+  }
+  const observations = Object.entries(bundled.plans).flatMap(([id, models]) =>
+    Object.keys(models).map((model) => ({
+      benchmarkId: 'subscription-token-price',
+      variantId: model + '@max',
+      details: { plan: names[id], feeUsd: 100, ratio: 0.02, plans: [] },
+    })),
+  )
+  const before = invoke(0, 'start', ...task, '--claude', '1%', '--claude-plan', 'claude-ultra')
+  const fetchPlans = async () => ({
+    ok: true,
+    json: async () => ({ snapshot: { date: bundled.date, observations } }),
+  })
+  const fresh = await planRates(home, false, { claude: 'claude-ultra' }, {}, fetchPlans)
+  assert.equal(fresh.weekly['claude-fable-5-2'], 1153.85)
+  const offline = invoke(0, 'budget', '--claude', '1%', '--claude-plan', 'claude-ultra')
+  assert.equal(offline.priors['claude-fable-5-2'].usd, 1153.85)
+  assert.deepEqual(invoke(0, 'status', ...task).alternatives, before.alternatives)
+})

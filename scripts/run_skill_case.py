@@ -7,6 +7,11 @@ with only the Read tool. The session reads the copied skills, then answers
 the case's prompt.md. It starts without installed skills or instructions
 from the runner's checkout.
 
+When invoked by allowance run, the runner checks ALLOWANCE_MODEL before
+launch and writes usage to ALLOWANCE_RECEIPT outside the published results.
+The evaluated session receives neither variable. A missing receipt leaves
+the reservation open for manual reconciliation.
+
 A case directory may hold two files that change the run:
 
 - `skills`: the skill directories the session reads instead of the skill
@@ -1671,6 +1676,18 @@ def run_session(argv: list[str], **kwargs) -> int:
         raise
 
 
+def record_allowance(path: str, captured: bytes, args: argparse.Namespace) -> None:
+    if args.harness == "codex":
+        events = codex_events(captured, args)
+        receipt = {"turns": [e["usage"] for e in events if e.get("type") == "turn.completed"],
+                   "main_only": args.workspace in ("review", "fixtures")}
+    else:
+        session = json.loads(captured.splitlines()[-1] if args.workspace == "fixtures" or args.audit_tools else captured)
+        receipt = {"usd": session["total_cost_usd"]}
+    with Path(path).open("x", encoding="utf-8") as stream:
+        json.dump(dict(receipt, provider=args.harness, model=args.model), stream)
+
+
 def main(argv: list[str]) -> None:
     args = parse_args(argv)
     try:
@@ -1777,6 +1794,10 @@ def run(args: argparse.Namespace, repo: Repository) -> None:
         capture = resources.enter_context(open(work / capture_name(args), "wb"))
         stdin = resources.enter_context(open(work / "prompt.txt", "rb"))
         env = resources.enter_context(codex_home(temp_root)) if args.harness == "codex" else claude_env()
+        receipt_path = env.pop("ALLOWANCE_RECEIPT", None)
+        expected_model = env.pop("ALLOWANCE_MODEL", None)
+        if receipt_path and expected_model and args.model != expected_model:
+            raise Refusal(f"allowance reserved {expected_model} but the case requests {args.model}")
         if args.harness == "codex" and args.workspace == "fixtures":
             env.update(codex_fixture_env(work))
         if plan.sb_models is not None:
@@ -1820,6 +1841,11 @@ def run(args: argparse.Namespace, repo: Repository) -> None:
             raise Refusal(f"{work / 'out'} must be a directory")
         try:
             captured = (work / capture_name(args)).read_bytes()
+            if receipt_path:
+                try:
+                    record_allowance(receipt_path, captured, args)
+                except (Refusal, OSError, ValueError, KeyError, IndexError, TypeError) as error:
+                    print(f"could not record allowance usage: {error}", file=sys.stderr)
             if args.harness == "codex":
                 try:
                     if args.workspace == "fixtures":
