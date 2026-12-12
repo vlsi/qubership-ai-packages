@@ -9,6 +9,7 @@ export function amount(value) {
 export function providerOf(model) {
   if (model === 'claude' || model === 'codex') return model
   if (/^(claude-|opus$|sonnet$|haiku$|fable$)/.test(model)) return 'claude'
+  if (/^gemini(?:-|$)/.test(model)) return 'gemini'
   if (/^gpt-/.test(model)) return 'codex'
   throw Error('Cannot determine provider for ' + model)
 }
@@ -80,7 +81,7 @@ export function evaluate(spent, planned, caps, weekly, warnings, sources = {}) {
     }
   }
   if (caps.usd) limits.usd = { cap: caps.usd, spent: spent.known_usd, planned: planned.known_usd }
-  for (const p of ['claude', 'codex']) {
+  for (const p of ['claude', 'codex', 'gemini']) {
     if (!caps[p] && !weekly[p] && !Object.keys(weekly).some((m) => providerOf(m) === p)) continue
     const gaps = caps[p] ? warnings : new Set()
     limits[p] = {

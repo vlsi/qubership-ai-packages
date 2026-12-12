@@ -81,6 +81,30 @@
         "weeks": 4
       }
     },
+    "google-ai-ultra-20x": {
+      "gemini-4-neon": {
+        "usd": 2401.73,
+        "date": "2026-11-18",
+        "confidence": "preliminary",
+        "weeks": 4
+      }
+    },
+    "google-ai-ultra-5x": {
+      "gemini-4-neon": {
+        "usd": 600.43,
+        "date": "2026-11-18",
+        "confidence": "preliminary",
+        "weeks": 4
+      }
+    },
+    "google-ai-pro": {
+      "gemini-4-neon": {
+        "usd": 103.83,
+        "date": "2026-11-18",
+        "confidence": "preliminary",
+        "weeks": 4
+      }
+    },
     "claude-max-5x": {
       "claude-opus-5-5": {
         "usd": 1772.76,

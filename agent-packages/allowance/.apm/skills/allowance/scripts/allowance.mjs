@@ -13,6 +13,7 @@ import { execute } from './run.mjs'
 
 const help = `allowance status [--session provider:id | --runs DIR] [--usd N]
 allowance budget [P% | --claude P% --codex P%] [--usd N] [--plan DIR] [--estimate MODEL=USD ...]
+allowance budget --gemini P% --gemini-plan NAME --estimate gemini-4-neon=USD
 allowance start P% (each detected or calibrated provider)
 allowance start --claude P% | --codex P% | --usd N (combine limits as needed)
 allowance extend --claude P% | --codex P% | --usd N
@@ -85,7 +86,7 @@ function display(result, json) {
 function limits(args) {
   const caps = {}
   if (args.usd != null) caps.usd = amount(args.usd)
-  for (const p of ['claude', 'codex']) {
+  for (const p of ['claude', 'codex', 'gemini']) {
     if (args[p] == null) continue
     if (!args[p].endsWith('%')) throw Error('Expected ' + p + ' percentage, e.g. 1%')
     caps[p] = amount(args[p].slice(0, -1))
@@ -100,7 +101,7 @@ function calibration(args) {
   } catch (e) {
     if (e.code !== 'ENOENT') throw e
   }
-  for (const p of ['claude', 'codex']) {
+  for (const p of ['claude', 'codex', 'gemini']) {
     if (args[p + '-weekly-usd'] != null) weekly[p] = args[p + '-weekly-usd']
   }
   for (const { model, usd } of estimates(args.weekly)) weekly[model] = usd
@@ -135,6 +136,9 @@ async function main() {
       usd: string,
       claude: string,
       codex: string,
+      gemini: string,
+      'gemini-plan': string,
+      'gemini-weekly-usd': string,
       'claude-plan': string,
       'codex-plan': string,
       'claude-weekly-usd': string,
@@ -145,6 +149,10 @@ async function main() {
       actual: string,
     },
   })
+  if (a.gemini != null || a['gemini-plan'] != null || a['gemini-weekly-usd'] != null) {
+    if (command !== 'budget' || !a.gemini || positionals.length)
+      throw Error('Use budget --gemini P% for standalone Antigravity estimates')
+  }
   const shared = positionals[0]
   if (positionals.length) {
     if (
@@ -158,7 +166,7 @@ async function main() {
     a.claude = a.codex = shared
   }
   const selected = {}
-  for (const provider of ['claude', 'codex'])
+  for (const provider of ['claude', 'codex', 'gemini'])
     if (a[provider + '-plan'] != null) selected[provider] = a[provider + '-plan']
   const usePlans = Object.keys(selected).length > 0
   const caps = limits(a)

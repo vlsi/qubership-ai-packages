@@ -466,6 +466,9 @@ test('a refreshed shared-limit ratio stays cached offline and the active task pi
     'chatgpt-pro-10x': 'ChatGPT Pro 10x',
     'chatgpt-pro-20x': 'ChatGPT Pro 20x',
     'chatgpt-pro-500': 'ChatGPT Pro 500',
+    'google-ai-pro': 'Google AI Pro',
+    'google-ai-ultra-5x': 'Google AI Ultra 5x',
+    'google-ai-ultra-20x': 'Google AI Ultra 20x',
   }
   const observations = Object.entries(bundled.plans).flatMap(([id, models]) =>
     Object.keys(models).map((model) => ({
@@ -571,4 +574,76 @@ test('unknown current plans require calibration even if an older label is known'
   const r = invoke(1, 'budget', '--codex', '1%')
   assert.equal(r.fits, null)
   assert.match(r.warnings[0], /--codex-plan/)
+})
+
+test('Antigravity estimates use one preliminary Neon pool per Google AI plan', (t) => {
+  const { invoke } = fixture(t)
+  for (const [id, usd] of [
+    ['google-ai-pro', 103.83],
+    ['google-ai-ultra-5x', 600.43],
+    ['google-ai-ultra-20x', 2401.73],
+  ]) {
+    const args = ['--gemini', '1%', '--gemini-plan', id]
+    const r = invoke(0, 'budget', ...args, '--estimate', 'gemini-4-neon=1')
+    assert.equal(r.priors['gemini-4-neon'].confidence, 'preliminary')
+    assert.equal(r.alternatives.gemini['gemini-4-neon'], usd / 100)
+    assert.equal(r.limits.gemini.planned, 100 / usd)
+    invoke(3, 'budget', ...args, '--estimate', 'gemini-4-neon=25')
+  }
+  invoke(2, 'start', ...task, '--gemini', '1%', '--gemini-plan', 'google-ai-pro')
+  invoke(2, 'budget', '--gemini', '1%', '--gemini-plan', 'claude-pro')
+  invoke(1, 'budget', '--gemini', '1%', '--gemini-plan', 'google-ai-pro', '--estimate', 'gemini-4-carbon=1')
+})
+
+test('a historical Antigravity round charges the Gemini pool using recorded dollars', (t) => {
+  const { home, invoke } = fixture(t)
+  writeFileSync(join(home, 'run.txt'), 'harness: agy\nmodel: gemini-4-neon\ncost_usd: 2\n')
+  const r = invoke(3, 'budget', '--gemini', '1%', '--gemini-plan', 'google-ai-pro', '--plan', home)
+  assert.equal(r.limits.gemini.planned, 200 / 103.83)
+})
+
+test('Priors four-week Antigravity pool excludes unrelated subscriptions', async () => {
+  const { extract } = await import('../../agent-packages/allowance/.apm/skills/allowance/scripts/plans.mjs')
+  const row = {
+    benchmarkId: 'subscription-token-price',
+    variantId: 'gemini-4-neon@max',
+    note: '4-week monthly pool.',
+    details: {
+      mix: { cache: 0.5, input: 0.25, output: 0.25 },
+      listPrice: { cached: 1, input: 2, output: 4 },
+      plans: ['Google AI Pro', 'Claude Pro', 'ChatGPT Plus'].map((plan) => ({
+        plan,
+        feeUsd: 20,
+        usdPerMtok: 0.1,
+        preliminary: {},
+      })),
+    },
+  }
+  const { plans } = extract({ snapshot: { observations: [row] } })
+  assert.deepEqual(Object.keys(plans), ['google-ai-pro'])
+  assert.equal(plans['google-ai-pro']['gemini-4-neon'].usd, 100)
+})
+
+test('a pre-Gemini cache retains newer rates and labels the bundled Google fallback', (t) => {
+  const { home, invoke } = fixture(t)
+  const old = JSON.parse(readFileSync(new URL('./plans.json', cli)))
+  const original = old.date
+  old.date = '2099-01-01'
+  for (const id of Object.keys(old.plans)) if (id.startsWith('google-ai-')) delete old.plans[id]
+  old.plans['claude-pro']['claude-sonnet-5-5'].usd = 789
+  writeFileSync(join(home, 'plans.json'), JSON.stringify(old))
+  const r = invoke(
+    0,
+    'budget',
+    '--claude',
+    '1%',
+    '--claude-plan',
+    'claude-pro',
+    '--gemini',
+    '1%',
+    '--gemini-plan',
+    'google-ai-pro',
+  )
+  assert.equal(r.priors['claude-sonnet-5-5'].usd, 789)
+  assert.equal(r.priors['gemini-4-neon'].snapshot, original)
 })

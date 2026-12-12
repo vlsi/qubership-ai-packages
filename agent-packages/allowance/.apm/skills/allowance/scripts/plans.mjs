@@ -3,7 +3,11 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 const supported = JSON.parse(readFileSync(new URL('./prices.json', import.meta.url)))
+const prefixes = { claude: 'claude-', codex: 'chatgpt-', gemini: 'google-ai-' }
 const names = {
+  'Google AI Pro': 'google-ai-pro',
+  'Google AI Ultra 5x': 'google-ai-ultra-5x',
+  'Google AI Ultra 20x': 'google-ai-ultra-20x',
   'Claude Pro': 'claude-pro',
   'Claude Max 5x': 'claude-max-5x',
   'Claude Ultra': 'claude-ultra',
@@ -30,12 +34,14 @@ export function extract({ snapshot }) {
     if (row.benchmarkId !== 'subscription-token-price') continue
     const d = row.details
     const model = row.variantId.split('@')[0].replace(/^(claude-.*-\d+)\.(\d+)$/, '$1-$2')
-    if (!Object.hasOwn(supported, model) || model === 'gpt-6.2-astra') continue
-    const weeks = /four weeks a month/i.test(row.note) ? 4 : 52 / 12
+    const neon = model === 'gemini-4-neon'
+    if ((!neon && !Object.hasOwn(supported, model)) || model === 'gpt-6.2-astra') continue
+    const prefix = neon ? prefixes.gemini : model.startsWith('claude-') ? prefixes.claude : prefixes.codex
+    const weeks = /four weeks a month|4-week monthly pool/i.test(row.note) ? 4 : 52 / 12
     for (const p of d.plans?.length ? d.plans : [d]) {
       const id = names[p.plan]
       if (!id || !positive(p.feeUsd)) continue
-      if (id.startsWith('claude-') ? !model.startsWith('claude-') : !model.startsWith('gpt-')) continue
+      if (!id.startsWith(prefix)) continue
       const usd = (p.feeUsd * multiple(d, p)) / weeks
       if (!positive(usd)) continue
       plans[id] ??= {}
@@ -54,7 +60,10 @@ function validate(data, baseline) {
   if (!/^\d{4}-\d\d-\d\d$/.test(data.date) || data.date < baseline.date) throw Error('Stale Priors snapshot')
   for (const [id, entries] of Object.entries(baseline.plans)) {
     for (const model of Object.keys(entries)) {
-      if (!positive(data.plans[id]?.[model]?.usd)) throw Error('Incomplete Priors snapshot')
+      if (positive(data.plans[id]?.[model]?.usd)) continue
+      if (!id.startsWith(prefixes.gemini)) throw Error('Incomplete Priors snapshot')
+      data.plans[id] ??= {}
+      data.plans[id][model] = { snapshot: baseline.date, ...entries[model] }
     }
   }
   return data
@@ -63,7 +72,7 @@ function validate(data, baseline) {
 export async function planRates(folder, offline, selected, manual, request = fetch) {
   const bundled = JSON.parse(readFileSync(new URL('./plans.json', import.meta.url)))
   for (const [provider, id] of Object.entries(selected)) {
-    const prefix = provider === 'claude' ? 'claude-' : 'chatgpt-'
+    const prefix = prefixes[provider]
     if (!Object.hasOwn(bundled.plans, id) || !id.startsWith(prefix)) {
       throw Error(
         'Choose a plan from ' +
@@ -101,7 +110,7 @@ export async function planRates(folder, offline, selected, manual, request = fet
     for (const [model, entry] of Object.entries(data.plans[id])) {
       if (manual[model] || manual[provider]) continue
       weekly[model] = entry.usd
-      sources[model] = { ...entry, plan: id, snapshot: data.date }
+      sources[model] = { ...entry, plan: id, snapshot: entry.snapshot ?? data.date }
     }
   }
   return { weekly, sources }

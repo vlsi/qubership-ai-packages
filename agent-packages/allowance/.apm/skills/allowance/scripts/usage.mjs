@@ -225,7 +225,6 @@ export function runs(dir, warnings) {
         return m ? [[m[1], m[2]]] : []
       }),
     )
-    const provider = fields.harness ?? 'claude'
     const details = [
       ...text.matchAll(
         /^(claude-[\w.-]+): cost_usd ([\d.]+), input (\d+), output (\d+), cache_read (\d+), cache_write (\d+)/gm,
@@ -239,6 +238,10 @@ export function runs(dir, warnings) {
       fields.tokens ??= String(counts.reduce((sum, n) => sum + Number(n), 0))
     }
     const model = fields.model?.replace(/ \(requested as [^)]+\)$/, '') ?? 'unknown'
+    const provider =
+      model.startsWith('gemini-') && [undefined, 'agy', 'antigravity'].includes(fields.harness)
+        ? 'gemini'
+        : (fields.harness ?? 'claude')
     if (fields.usage_scope === 'main session') warnings.add('Runner excludes subagents')
     if (
       (!fields.cost_usd || fields.cost_usd === 'n/a') &&

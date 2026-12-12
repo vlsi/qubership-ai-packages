@@ -67,6 +67,18 @@ Models without a matching observation, including Terra in this snapshot, need ma
 Using a detected or explicit plan enables a daily refresh of the public snapshot. The CLI stores only derived rates, falls
 back to local estimates on failure, and honors `--offline`. Active tasks keep their initial calibration.
 
+## Estimate Gemini usage in Antigravity
+
+```sh
+allowance budget --gemini 1% --gemini-plan google-ai-pro --estimate gemini-4-neon=1
+```
+
+Use `google-ai-pro`, `google-ai-ultra-5x` or `google-ai-ultra-20x` for a standalone estimate.
+Priors reports preliminary Gemini 4 Neon measurements from Antigravity CLI on Pro and Ultra 20x.
+It extrapolates Ultra 5x from Ultra 20x. Each estimate covers the Gemini pool in Antigravity.
+Counting Antigravity separately would double the budget. The CLI does not detect Google accounts,
+read Antigravity sessions or include Google in `start 1%`.
+
 ## Track work
 
 ```sh
