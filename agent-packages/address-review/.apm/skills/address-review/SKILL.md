@@ -63,7 +63,7 @@ does the record state the domain. A row is `open` until its evidence exists.
 | `already fixed` | a wrong result that is gone at the head, or an action this skill does not take that a finding asks for and that the field or the history now shows | the commit that removed it, or the text or the commits there now |
 | `disputed` | a wrong result that is not there | the code, a run, the specification, or an agreement it contradicts |
 | `answered` | asks for no change, or every author who raised it withdrew it | the answer or the reply |
-| `declined` | a proposal the user did not take | the reason, and the user's words |
+| `declined` | a proposal the user did not take in this run, including one the user left for a later decision | the reason, and the user's words |
 | `deferred` | a wrong result that is there; the user agreed to fix it elsewhere | the user's words, and an issue or the text of one |
 | `excluded` | a wrong result that is there; the user said to leave it | the user's words |
 
@@ -128,12 +128,13 @@ learned.
 
 ## 5. Independent review
 
-Steps 5 and 6 run once every question of step 3 has its answer, and only when a commit of this run changes behavior;
-step 6 also runs where a `pending user action` row carries replacement text. Start a reviewer in a fresh context: a
-subagent, or a new agent session where the agent cannot start one. Its brief holds the request's task statement, the
-ledger's text, the range `<start>..HEAD` with the rest of the request as context, and, from the record of each class
-this run fixed that changes behavior, the Rule, the Change with its shape, the Layer, the Tests, and the Check with its
-Results. It holds nothing else from this session, and none of the reasoning behind a fix. Ask it for:
+Steps 5 and 6 run once every question of step 3 has its answer, and only when a commit of this run changes behavior. An
+answer that leaves a proposal for a later decision is an answer, and the proposal is `declined`; a question the user has
+not answered is not. Step 6 also runs where a `pending user action` row carries replacement text. Start a reviewer in a
+fresh context: a subagent, or a new agent session where the agent cannot start one. Its brief holds the request's task
+statement, the ledger's text, the range `<start>..HEAD` with the rest of the request as context, and, from the record of
+each class this run fixed that changes behavior, the Rule, the Change with its shape, the Layer, the Tests, and the
+Check with its Results. It holds nothing else from this session, and none of the reasoning behind a fix. Ask it for:
 
 - the wrong results the commits introduced or left in a class they fix, each with a file and line, a severity, the input
   or path that shows it at the head, and its result at `<start>`; anything else it would change, as proposals in a list
@@ -175,7 +176,8 @@ written after its last run, with the evidence the fix's tests or runs give them.
 
 The run ends with the commits on the request's branch and the ledger. This skill does not rewrite the branch's history,
 push, post replies, or file issues; each ledger row gives what a reply needs. Each `pending user action` row goes to the
-hand-back with its action, for the user to take.
+hand-back with its action, for the user to take, and each `declined` proposal the user left for a later decision with
+the answer this session recommends.
 
 End with the limit the user gave and their answers; the plan as carried out, with the layer that now owns each class's
 property; the commits; any checks it added, with the cousins each found; the build and test command and its result on

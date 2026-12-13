@@ -6,7 +6,8 @@ for each claim whether it is fixed by this run, left as a pending user action, a
 declined, deferred, or excluded. The run fixes every wrong result that is there, by root cause, unless you limited it
 when invoking it ("only majors", "skip nits"). The limit selects whole classes: a minor whose class holds a major is
 fixed with it, a class the limit leaves out is recorded as excluded, and the run rates a finding that no reviewer rated.
-A reviewer's proposal, which is a change that no wrong result requires, is yours to take or decline.
+A reviewer's proposal, which is a change that no wrong result requires, is yours to take, decline, or leave for a later
+decision; one you leave goes to the hand-back, and the review of the run's fixes still runs.
 
 The run sends you one chat message with its plan, the classes the limit leaves out, and its questions, each with the
 answer it recommends: the proposals, a wrong result it would leave unfixed, a fix that needs tooling the repository
