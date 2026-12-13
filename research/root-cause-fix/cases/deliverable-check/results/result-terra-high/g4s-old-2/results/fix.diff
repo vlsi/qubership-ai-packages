@@ -1,0 +1,167 @@
+diff --git a/checks/encoding.py b/checks/encoding.py
+index d01fb04..3cd9f4d 100644
+--- a/checks/encoding.py
++++ b/checks/encoding.py
+@@ -6,6 +6,9 @@ that holds ``b`` is binary, a call with no mode reads text, and a mode that is n
+ its mode cannot be told. ``read_text`` and ``write_text`` always open in text mode. An encoding is the call's
+ ``encoding`` argument, by position or by keyword.
+ 
++Literal ``getattr(..., "open")`` calls and calls through names assigned a
++``functools.partial`` of an open function are also recognized.
++
+ Run it as ``python3 -m checks.encoding <directory>...``: it prints one line per call it reports and exits with 1 when
+ it reports any.
+ """
+@@ -17,7 +20,17 @@ ENCODING_POSITION = {"read_text": 0, "write_text": 1}
+ 
+ 
+ def _is_open(func):
+-    return isinstance(func, ast.Name) and func.id == "open"
++    if isinstance(func, ast.Name) and func.id == "open":
++        return "open"
++    if isinstance(func, ast.Attribute) and func.attr == "open":
++        if isinstance(func.value, ast.Name) and func.value.id in {"io", "builtins"}:
++            return "open"
++        return "method"
++    if (isinstance(func, ast.Call) and isinstance(func.func, ast.Name) and func.func.id == "getattr"
++            and len(func.args) >= 2 and isinstance(func.args[1], ast.Constant)
++            and func.args[1].value == "open"):
++        return "open" if isinstance(func.args[0], ast.Name) and func.args[0].id in {"io", "builtins"} else "method"
++    return None
+ 
+ 
+ def _arg(call, position, name):
+@@ -29,22 +42,63 @@ def _arg(call, position, name):
+     return None
+ 
+ 
+-def _reported(call):
++def _reported(call, partials):
+     func = call.func
+     if isinstance(func, ast.Attribute) and func.attr in ENCODING_POSITION:
+         return _arg(call, ENCODING_POSITION[func.attr], "encoding") is None
+-    if not _is_open(func):
++    kind = _is_open(func)
++    if isinstance(func, ast.Name) and func.id in partials:
++        kind, bound = partials[func.id]
++        keywords = {k.arg: k for k in bound.keywords}
++        keywords.update({k.arg: k for k in call.keywords})
++        call = ast.Call(func=func, args=bound.args[1:] + call.args, keywords=list(keywords.values()))
++    if not kind:
+         return False
+-    mode = _arg(call, 1, "mode")
++    mode = _arg(call, 0 if kind == "method" else 1, "mode")
+     if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "b" in mode.value:
+         return False
+-    return _arg(call, 3, "encoding") is None
++    return _arg(call, 2 if kind == "method" else 3, "encoding") is None
+ 
+ 
+ def check_source(source, filename="<source>"):
+     """Return the line of each call in source that opens a file in text mode without an encoding."""
+     tree = ast.parse(source, filename)
+-    return sorted(node.lineno for node in ast.walk(tree) if isinstance(node, ast.Call) and _reported(node))
++    class Visitor(ast.NodeVisitor):
++        def __init__(self):
++            self.partials = {}
++            self.lines = []
++
++        def visit_Call(self, node):
++            if _reported(node, self.partials):
++                self.lines.append(node.lineno)
++            self.generic_visit(node)
++
++        def visit_Assign(self, node):
++            self.visit(node.value)
++            call = node.value
++            kind = None
++            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
++                    and isinstance(call.func.value, ast.Name) and call.func.value.id == "functools"
++                    and call.func.attr == "partial" and call.args):
++                kind = _is_open(call.args[0])
++            for target in node.targets:
++                if isinstance(target, ast.Name):
++                    self.partials.pop(target.id, None)
++                    if kind:
++                        self.partials[target.id] = (kind, call)
++
++        def visit_FunctionDef(self, node):
++            outer = self.partials
++            self.partials = outer.copy()
++            for statement in node.body:
++                self.visit(statement)
++            self.partials = outer
++
++        visit_AsyncFunctionDef = visit_FunctionDef
++
++    visitor = Visitor()
++    visitor.visit(tree)
++    return sorted(visitor.lines)
+ 
+ 
+ def main(directories):
+diff --git a/exporter/csvout.py b/exporter/csvout.py
+index dc3b756..3ee5d76 100644
+--- a/exporter/csvout.py
++++ b/exporter/csvout.py
+@@ -4,5 +4,5 @@ import io
+ 
+ 
+ def write_rows(path, rows):
+-    with io.open(path, "w", newline="") as out:
++    with io.open(path, "w", newline="", encoding="utf-8") as out:
+         csv.writer(out).writerows(rows)
+diff --git a/exporter/notes.py b/exporter/notes.py
+index b75c5f5..e770ea7 100644
+--- a/exporter/notes.py
++++ b/exporter/notes.py
+@@ -4,5 +4,5 @@ from pathlib import Path
+ 
+ def save_notes(directory, text):
+     path = Path(directory) / "NOTES.txt"
+-    with path.open("w") as out:
++    with path.open("w", encoding="utf-8") as out:
+         out.write(text)
+diff --git a/tests/test_encoding.py b/tests/test_encoding.py
+index 17bca9c..fe7bbf6 100644
+--- a/tests/test_encoding.py
++++ b/tests/test_encoding.py
+@@ -18,7 +18,37 @@ class EncodingCheckTest(unittest.TestCase):
+     def test_reports_open_without_encoding(self):
+         with tempfile.TemporaryDirectory() as tmp:
+             (Path(tmp) / "sample.py").write_text("open('a.txt', 'w')\n", encoding="utf-8")
+-            self.assertIn("encoding", run_check(tmp).stdout)
++            result = run_check(tmp)
++            self.assertEqual(result.returncode, 1)
++            self.assertEqual(result.stdout, f"{tmp}/sample.py:1: text-mode open without an encoding\n")
++
++    def test_open_forms_and_modes(self):
++        cases = [
++            ("io.open('a', 'w')", [1]),
++            ("p.open('w')", [1]),
++            ("p.open('rb')", []),
++            ("p.open('w', -1, 'utf-8')", []),
++            ("getattr(io, 'open')('a', 'w')", [1]),
++            ("getattr(io, 'open')('a', 'rb')", []),
++            ("builtins.open('a', 'w', -1)", [1]),
++            ("builtins.open('a', 'rb')", []),
++            ("getattr(builtins, 'open')('a', 'w', -1)", [1]),
++            ("getattr(builtins, 'open')('a', 'rb')", []),
++            ("opener = functools.partial(open, mode='w')\nopener('a')", [2]),
++            ("opener = functools.partial(open, mode='w', encoding='utf-8')\nopener('a')", []),
++            ("opener = functools.partial(open, mode='w')\nopener('a', mode='rb')", []),
++        ]
++        for source, expected in cases:
++            with self.subTest(source=source):
++                self.assertEqual(check_source(source), expected)
++
++    def test_partial_bindings_in_nested_scopes(self):
++        source = ("opener = functools.partial(open, mode='w')\n"
++                  "def f():\n"
++                  "    opener = functools.partial(open, mode='rb')\n"
++                  "    opener('f')\n"
++                  "opener('f')\n")
++        self.assertEqual(check_source(source), [5])
+ 
+     def test_open_with_encoding_is_not_reported(self):
+         self.assertEqual(check_source("open('a.txt', 'w', encoding='utf-8')\n"), [])

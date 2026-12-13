@@ -1,0 +1,218 @@
+diff --git a/checks/encoding.py b/checks/encoding.py
+index d01fb04..57f5a15 100644
+--- a/checks/encoding.py
++++ b/checks/encoding.py
+@@ -1,7 +1,8 @@
+ """Report each call that opens a file in text mode without an encoding.
+ 
+-The calls it reads are a call of ``open`` or ``io.open``, and a call of a method named ``open``, ``read_text``, or
+-``write_text``, as ``pathlib.Path`` has. The mode is the call's ``mode`` argument, by position or by keyword: a mode
++The calls it reads are ``open``, ``io.open``, methods named ``open``, ``read_text``, or ``write_text``, literal
++``getattr`` calls for those names, and calls of locally assigned ``functools.partial`` openers. The mode is the call's
++``mode`` argument, by position or by keyword: a mode
+ that holds ``b`` is binary, a call with no mode reads text, and a mode that is not a string literal is reported, because
+ its mode cannot be told. ``read_text`` and ``write_text`` always open in text mode. An encoding is the call's
+ ``encoding`` argument, by position or by keyword.
+@@ -16,8 +17,20 @@ from pathlib import Path
+ ENCODING_POSITION = {"read_text": 0, "write_text": 1}
+ 
+ 
+-def _is_open(func):
+-    return isinstance(func, ast.Name) and func.id == "open"
++def _open_kind(func, modules):
++    if isinstance(func, ast.Name) and func.id == "open":
++        return "open"
++    if isinstance(func, ast.Call) and isinstance(func.func, ast.Name) and func.func.id == "getattr":
++        if len(func.args) >= 2 and isinstance(func.args[1], ast.Constant) and isinstance(func.args[1].value, str):
++            func = ast.Attribute(value=func.args[0], attr=func.args[1].value)
++    if isinstance(func, ast.Attribute):
++        if func.attr in ENCODING_POSITION:
++            return func.attr
++        if func.attr == "open":
++            if isinstance(func.value, ast.Name) and func.value.id in modules:
++                return "open"
++            return "method_open"
++    return None
+ 
+ 
+ def _arg(call, position, name):
+@@ -29,22 +42,80 @@ def _arg(call, position, name):
+     return None
+ 
+ 
+-def _reported(call):
+-    func = call.func
+-    if isinstance(func, ast.Attribute) and func.attr in ENCODING_POSITION:
+-        return _arg(call, ENCODING_POSITION[func.attr], "encoding") is None
+-    if not _is_open(func):
++def _has_encoding(value):
++    return value is not None and not (isinstance(value, ast.Constant) and value.value is None)
++
++
++def _reported(call, kind):
++    if kind in ENCODING_POSITION:
++        return not _has_encoding(_arg(call, ENCODING_POSITION[kind], "encoding"))
++    if kind not in ("open", "method_open"):
+         return False
+-    mode = _arg(call, 1, "mode")
++    offset = 1 if kind == "open" else 0
++    mode = _arg(call, offset, "mode")
+     if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "b" in mode.value:
+         return False
+-    return _arg(call, 3, "encoding") is None
++    return not _has_encoding(_arg(call, offset + 2, "encoding"))
++
++
++class _Checker(ast.NodeVisitor):
++    def __init__(self):
++        self.modules = {"io", "builtins"}
++        self.partials = {}
++        self.lines = []
++
++    def visit_Import(self, node):
++        for alias in node.names:
++            if alias.name in ("io", "builtins"):
++                self.modules.add(alias.asname or alias.name)
++
++    def visit_Assign(self, node):
++        self.visit(node.value)
++        partial = None
++        value = node.value
++        if isinstance(value, ast.Call) and value.args:
++            func = value.func
++            if (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
++                    and func.value.id == "functools" and func.attr == "partial"):
++                kind = _open_kind(value.args[0], self.modules)
++                if kind:
++                    partial = (kind, value)
++        for target in node.targets:
++            if isinstance(target, ast.Name):
++                self.partials.pop(target.id, None)
++                if partial:
++                    self.partials[target.id] = partial
++
++    def visit_FunctionDef(self, node):
++        modules, partials = self.modules, self.partials
++        self.modules, self.partials = modules.copy(), partials.copy()
++        for arg in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
++            self.partials.pop(arg.arg, None)
++        for statement in node.body:
++            self.visit(statement)
++        self.modules, self.partials = modules, partials
++
++    visit_AsyncFunctionDef = visit_FunctionDef
++
++    def visit_Call(self, node):
++        call = node
++        if isinstance(node.func, ast.Name) and node.func.id in self.partials:
++            kind, partial = self.partials[node.func.id]
++            keywords = {kw.arg: kw for kw in partial.keywords}
++            keywords.update({kw.arg: kw for kw in call.keywords})
++            call = ast.Call(func=node.func, args=partial.args[1:] + call.args, keywords=list(keywords.values()))
++        else:
++            kind = _open_kind(node.func, self.modules)
++        if _reported(call, kind):
++            self.lines.append(node.lineno)
++        self.generic_visit(node)
+ 
+ 
+ def check_source(source, filename="<source>"):
+     """Return the line of each call in source that opens a file in text mode without an encoding."""
+-    tree = ast.parse(source, filename)
+-    return sorted(node.lineno for node in ast.walk(tree) if isinstance(node, ast.Call) and _reported(node))
++    checker = _Checker()
++    checker.visit(ast.parse(source, filename))
++    return sorted(checker.lines)
+ 
+ 
+ def main(directories):
+diff --git a/exporter/csvout.py b/exporter/csvout.py
+index dc3b756..3ee5d76 100644
+--- a/exporter/csvout.py
++++ b/exporter/csvout.py
+@@ -4,5 +4,5 @@ import io
+ 
+ 
+ def write_rows(path, rows):
+-    with io.open(path, "w", newline="") as out:
++    with io.open(path, "w", newline="", encoding="utf-8") as out:
+         csv.writer(out).writerows(rows)
+diff --git a/exporter/notes.py b/exporter/notes.py
+index b75c5f5..e770ea7 100644
+--- a/exporter/notes.py
++++ b/exporter/notes.py
+@@ -4,5 +4,5 @@ from pathlib import Path
+ 
+ def save_notes(directory, text):
+     path = Path(directory) / "NOTES.txt"
+-    with path.open("w") as out:
++    with path.open("w", encoding="utf-8") as out:
+         out.write(text)
+diff --git a/tests/test_encoding.py b/tests/test_encoding.py
+index 17bca9c..cb96e64 100644
+--- a/tests/test_encoding.py
++++ b/tests/test_encoding.py
+@@ -18,7 +18,62 @@ class EncodingCheckTest(unittest.TestCase):
+     def test_reports_open_without_encoding(self):
+         with tempfile.TemporaryDirectory() as tmp:
+             (Path(tmp) / "sample.py").write_text("open('a.txt', 'w')\n", encoding="utf-8")
+-            self.assertIn("encoding", run_check(tmp).stdout)
++            result = run_check(tmp)
++            self.assertEqual(result.returncode, 1)
++            self.assertEqual(result.stdout, f"{tmp}/sample.py:1: text-mode open without an encoding\n")
++
++    def test_open_forms_without_encoding_are_reported(self):
++        for source in (
++            "io.open('a.txt', 'w')",
++            "path.open('w')",
++            "getattr(io, 'open')('a.txt', 'w')",
++            "opener = functools.partial(open, mode='w')\nopener('a.txt')",
++        ):
++            with self.subTest(source=source):
++                self.assertEqual(check_source(source), [source.count('\n') + 1])
++
++    def test_open_forms_with_encoding_or_binary_mode_are_not_reported(self):
++        for source in (
++            "io.open('a.txt', 'w', encoding='utf-8')",
++            "path.open('w', encoding='utf-8')",
++            "getattr(io, 'open')('a.bin', 'rb')",
++            "opener = functools.partial(open, mode='w', encoding='utf-8')\nopener('a.txt')",
++            "opener = functools.partial(open, mode='rb')\nopener('a.bin')",
++        ):
++            with self.subTest(source=source):
++                self.assertEqual(check_source(source), [])
++
++    def test_module_alias_uses_open_argument_positions(self):
++        source = "import io as stream\nstream.open('x', 'w', -1)\nstream.open('x', 'rb')\n"
++        self.assertEqual(check_source(source), [2])
++
++    def test_partial_bindings_follow_reassignment_and_scope(self):
++        source = ("opener = functools.partial(open, mode='w')\n"
++                  "opener('x')\n"
++                  "opener = functools.partial(open, mode='rb')\n"
++                  "opener('y')\n"
++                  "def other():\n"
++                  "    opener = functools.partial(open, mode='w')\n"
++                  "    opener = print\n"
++                  "    opener('z')\n")
++        self.assertEqual(check_source(source), [2])
++
++    def test_none_encoding_is_reported(self):
++        for source in ("open('x', encoding=None)", "p.read_text(encoding=None)",
++                       "p.write_text('x', encoding=None)"):
++            with self.subTest(source=source):
++                self.assertEqual(check_source(source), [1])
++
++    def test_mode_and_positional_encoding(self):
++        for source, expected in (
++            ("p.open()", [1]),
++            ("p.open(mode)", [1]),
++            ("p.open('w', -1, 'utf-8')", []),
++            ("p.write_text('text')", [1]),
++            ("p.write_text('text', 'utf-8')", []),
++        ):
++            with self.subTest(source=source):
++                self.assertEqual(check_source(source), expected)
+ 
+     def test_open_with_encoding_is_not_reported(self):
+         self.assertEqual(check_source("open('a.txt', 'w', encoding='utf-8')\n"), [])

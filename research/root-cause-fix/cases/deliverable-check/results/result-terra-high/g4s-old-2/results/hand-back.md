@@ -1,0 +1,9 @@
+The exporter’s CSV and notes calls now specify UTF-8, and the checker and its CLI test were strengthened. The work is **not complete**: the checker still misses or misreports some calls.
+
+The independent reviews found remaining errors in [checks/encoding.py](checks/encoding.py:76): calls in function defaults, decorators, annotations, and assignment targets can be skipped; partial bindings can be confused across classes, parameters, and later global assignments. The final review also found missed `io.open` aliases and an overstated partial-recognition comment. The [ledger](results/address-ledger.md) records the open findings and evidence. The checker owns call recognition; exporter call sites own their encoding arguments; the CLI test owns its assertions.
+
+I stopped fixing because [address-review §5](<skills>/address-review/SKILL.md) says to stop when the next independent review finds the same decision wrong again. That occurred for partial binding scope after the follow-up fix. The final review’s findings remain open under that stop rule.
+
+Commits: `d79cc45` and `ff6aab1`. The check found the two exporter cousins in `csvout.py` and `notes.py` before the encoding fixes and reports clean afterward. The original suite passed seven tests; the final `python3 -m unittest discover -s tests -t .` passed nine. The changed tests fail against `review-head`; their output and the check runs are in [results](results). Two independent-review rounds and one final review are recorded there, along with the plan and diff. The first review’s two findings were addressed; the second and final review findings remain open.
+
+Your instructions selected every wrong result for fixing, left proposals for your decision, deferred nothing, and authorized proceeding without plan approval. No proposals were raised, no sources were unavailable, and nothing was pushed or posted.

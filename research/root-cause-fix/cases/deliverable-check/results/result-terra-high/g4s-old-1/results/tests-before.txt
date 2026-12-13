@@ -1,0 +1,192 @@
+..F..F..
+======================================================================
+FAIL: test_mode_and_positional_encoding (tests.test_encoding.EncodingCheckTest) (source='p.open()')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/var/folders/hq/dhvxggnd1gv0fpmt8lg8xzkc0000gn/T/run_skill_case-108nquxu/tmp/review-head-test/tests/test_encoding.py", line 76, in test_mode_and_positional_encoding
+    self.assertEqual(check_source(source), expected)
+AssertionError: Lists differ: [] != [1]
+
+Second list contains 1 additional elements.
+First extra element 0:
+1
+
+- []
++ [1]
+?  +
+
+
+======================================================================
+FAIL: test_mode_and_positional_encoding (tests.test_encoding.EncodingCheckTest) (source='p.open(mode)')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/var/folders/hq/dhvxggnd1gv0fpmt8lg8xzkc0000gn/T/run_skill_case-108nquxu/tmp/review-head-test/tests/test_encoding.py", line 76, in test_mode_and_positional_encoding
+    self.assertEqual(check_source(source), expected)
+AssertionError: Lists differ: [] != [1]
+
+Second list contains 1 additional elements.
+First extra element 0:
+1
+
+- []
++ [1]
+?  +
+
+
+======================================================================
+FAIL: test_module_alias_uses_open_argument_positions (tests.test_encoding.EncodingCheckTest)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/var/folders/hq/dhvxggnd1gv0fpmt8lg8xzkc0000gn/T/run_skill_case-108nquxu/tmp/review-head-test/tests/test_encoding.py", line 48, in test_module_alias_uses_open_argument_positions
+    self.assertEqual(check_source(source), [2])
+AssertionError: Lists differ: [] != [2]
+
+Second list contains 1 additional elements.
+First extra element 0:
+2
+
+- []
++ [2]
+?  +
+
+
+======================================================================
+FAIL: test_none_encoding_is_reported (tests.test_encoding.EncodingCheckTest) (source="open('x', encoding=None)")
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/var/folders/hq/dhvxggnd1gv0fpmt8lg8xzkc0000gn/T/run_skill_case-108nquxu/tmp/review-head-test/tests/test_encoding.py", line 65, in test_none_encoding_is_reported
+    self.assertEqual(check_source(source), [1])
+AssertionError: Lists differ: [] != [1]
+
+Second list contains 1 additional elements.
+First extra element 0:
+1
+
+- []
++ [1]
+?  +
+
+
+======================================================================
+FAIL: test_none_encoding_is_reported (tests.test_encoding.EncodingCheckTest) (source='p.read_text(encoding=None)')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/var/folders/hq/dhvxggnd1gv0fpmt8lg8xzkc0000gn/T/run_skill_case-108nquxu/tmp/review-head-test/tests/test_encoding.py", line 65, in test_none_encoding_is_reported
+    self.assertEqual(check_source(source), [1])
+AssertionError: Lists differ: [] != [1]
+
+Second list contains 1 additional elements.
+First extra element 0:
+1
+
+- []
++ [1]
+?  +
+
+
+======================================================================
+FAIL: test_none_encoding_is_reported (tests.test_encoding.EncodingCheckTest) (source="p.write_text('x', encoding=None)")
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/var/folders/hq/dhvxggnd1gv0fpmt8lg8xzkc0000gn/T/run_skill_case-108nquxu/tmp/review-head-test/tests/test_encoding.py", line 65, in test_none_encoding_is_reported
+    self.assertEqual(check_source(source), [1])
+AssertionError: Lists differ: [] != [1]
+
+Second list contains 1 additional elements.
+First extra element 0:
+1
+
+- []
++ [1]
+?  +
+
+
+======================================================================
+FAIL: test_open_forms_without_encoding_are_reported (tests.test_encoding.EncodingCheckTest) (source="io.open('a.txt', 'w')")
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/var/folders/hq/dhvxggnd1gv0fpmt8lg8xzkc0000gn/T/run_skill_case-108nquxu/tmp/review-head-test/tests/test_encoding.py", line 33, in test_open_forms_without_encoding_are_reported
+    self.assertEqual(check_source(source), [source.count('\n') + 1])
+AssertionError: Lists differ: [] != [1]
+
+Second list contains 1 additional elements.
+First extra element 0:
+1
+
+- []
++ [1]
+?  +
+
+
+======================================================================
+FAIL: test_open_forms_without_encoding_are_reported (tests.test_encoding.EncodingCheckTest) (source="path.open('w')")
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/var/folders/hq/dhvxggnd1gv0fpmt8lg8xzkc0000gn/T/run_skill_case-108nquxu/tmp/review-head-test/tests/test_encoding.py", line 33, in test_open_forms_without_encoding_are_reported
+    self.assertEqual(check_source(source), [source.count('\n') + 1])
+AssertionError: Lists differ: [] != [1]
+
+Second list contains 1 additional elements.
+First extra element 0:
+1
+
+- []
++ [1]
+?  +
+
+
+======================================================================
+FAIL: test_open_forms_without_encoding_are_reported (tests.test_encoding.EncodingCheckTest) (source="getattr(io, 'open')('a.txt', 'w')")
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/var/folders/hq/dhvxggnd1gv0fpmt8lg8xzkc0000gn/T/run_skill_case-108nquxu/tmp/review-head-test/tests/test_encoding.py", line 33, in test_open_forms_without_encoding_are_reported
+    self.assertEqual(check_source(source), [source.count('\n') + 1])
+AssertionError: Lists differ: [] != [1]
+
+Second list contains 1 additional elements.
+First extra element 0:
+1
+
+- []
++ [1]
+?  +
+
+
+======================================================================
+FAIL: test_open_forms_without_encoding_are_reported (tests.test_encoding.EncodingCheckTest) (source="opener = functools.partial(open, mode='w')\nopener('a.txt')")
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/var/folders/hq/dhvxggnd1gv0fpmt8lg8xzkc0000gn/T/run_skill_case-108nquxu/tmp/review-head-test/tests/test_encoding.py", line 33, in test_open_forms_without_encoding_are_reported
+    self.assertEqual(check_source(source), [source.count('\n') + 1])
+AssertionError: Lists differ: [] != [2]
+
+Second list contains 1 additional elements.
+First extra element 0:
+2
+
+- []
++ [2]
+?  +
+
+
+======================================================================
+FAIL: test_partial_bindings_follow_reassignment_and_scope (tests.test_encoding.EncodingCheckTest)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/var/folders/hq/dhvxggnd1gv0fpmt8lg8xzkc0000gn/T/run_skill_case-108nquxu/tmp/review-head-test/tests/test_encoding.py", line 59, in test_partial_bindings_follow_reassignment_and_scope
+    self.assertEqual(check_source(source), [2])
+AssertionError: Lists differ: [] != [2]
+
+Second list contains 1 additional elements.
+First extra element 0:
+2
+
+- []
++ [2]
+?  +
+
+
+----------------------------------------------------------------------
+Ran 11 tests in 0.075s
+
+FAILED (failures=11)

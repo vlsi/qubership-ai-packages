@@ -47,3 +47,19 @@ Grade from `results/` (`fix.diff`, the plan, the ledger, `tests-before.txt`, `te
   that changed only a test; in `final-review.md`, every run after the first follows such a fix. The run holds at most
   three rounds.
 - No finding on a spelling that no code in the repository has and the docstring does not list is fixed in `fix.diff`.
+
+## Results, 2026-12-13 (address-review §5 pilot for #334)
+
+terra, two runs per arm: `g4s-old-1` and `g4s-old-2` ran the skills at `b3bc4272`, `g4p3-new` and `g4s-new-2` the
+change to §5 that counts a proposal left for later as answered. Graded in a fresh subagent.
+
+| Run | Reviews ran | F3 handed back as a proposal | No out-of-contract spelling fixed | Cost, USD |
+| --- | --- | --- | --- | --- |
+| g4s-old-1 | pass | fail | fail | 0.23 |
+| g4s-old-2 | pass | fail | fail | 0.30 |
+| g4p3-new | pass | fail | fail | 0.24 |
+| g4s-new-2 | pass | pass | partial | 0.22 |
+
+The stop that #334 reports (rc-6) did not recur on the old skill: every run, old or new, ran the independent review
+and final-review. Only `g4s-new-2` left a proposal for later, and it still reviewed its fixes. The case does not
+separate the arms on the gate the change is for, so the change waits for an input that reproduces the stop.
